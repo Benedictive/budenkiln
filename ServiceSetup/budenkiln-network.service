@@ -1,0 +1,18 @@
+[Unit]
+Description=Budenkiln Wi-Fi selection and fallback hotspot
+Wants=NetworkManager.service
+After=NetworkManager.service
+
+[Service]
+Type=simple
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EnvironmentFile=-/etc/default/budenkiln-network
+ExecStart=/usr/bin/python3 /usr/local/lib/budenkiln/network_manager.py
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+RuntimeDirectory=budenkiln-network
+RuntimeDirectoryPreserve=yes
+
+[Install]
+WantedBy=multi-user.target

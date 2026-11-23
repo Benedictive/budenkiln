@@ -1,0 +1,7 @@
+[Unit]
+Description=Independent 90-second Budenkiln Wi-Fi recovery deadline
+
+[Timer]
+OnActiveSec=90s
+AccuracySec=1s
+Unit=budenkiln-network-recovery.service

@@ -1,0 +1,10 @@
+[Unit]
+Description=Restore Budenkiln hotspot after a stalled Wi-Fi switch
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EnvironmentFile=-/etc/default/budenkiln-network
+ExecStart=/usr/bin/python3 /usr/local/lib/budenkiln/network_manager.py --recover
+TimeoutStartSec=65

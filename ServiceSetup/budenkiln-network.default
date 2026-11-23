@@ -1,0 +1,3 @@
+# Existing NetworkManager interface and AP profile. No credentials belong here.
+WIFI_INTERFACE=wlan0
+WIFI_HOTSPOT=Hotspot

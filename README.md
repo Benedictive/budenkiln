@@ -25,51 +25,56 @@ Sometimes Adafruit misidentifies the device for some reason. In that case, try
 `pip install --upgrade --force-reinstall adafruit-blinka Adafruit-PlatformDetect`
 to force the newest version of Adafruit-PlatformDetect.
 
-## WiFi Hotspot
-Useful for usage of Kiln without connection to existing Network:  
-Follow [official RaspberryPi](https://www.raspberrypi.com/documentation/computers/configuration.html#host-a-wireless-network-from-your-raspberry-pi) documentation on hosting an AP.
+## Networking
 
-### AP Switching
-Before any switching can happen, find the desired wifi interface using `nmcli device`, typically it'll be wifi0.
+`budenkiln-network.service` prefers saved WiFi networks and falls back to the
+`budenkiln` hotspot. With no hotspot clients connected, it checks every 30 seconds
+without stopping the AP; scan failures delay retries by three minutes. Connected
+clients prevent switching. An independent 90-second watchdog restores the hotspot
+and stops the networking service if a switch stalls.
 
-Afterwards you can use WiFiConfig SetAP2Client and SetClient2AP.
-For manual control, see below.
+On the deployed Pi, open [budenkiln:8000](http://budenkiln:8000) on the local network,
+or [10.42.0.1:8000](http://10.42.0.1:8000) when connected to its hotspot.
 
-To host a WiFi hotspot:
-`sudo nmcli device wifi hotspot ssid <desired-ssid> password <desired-pw> ifname <wifi-interface>`
-Or just start the hotspot if it has been defined already:
-`sudo nmcli connection up Hotspot`
+### Setup
 
-To switch away from hotspot (i.e. to any other connection):
-`sudo nmcli connection down Hotspot`
+Requires system Python 3, NetworkManager, `iw` and systemd. Save system-wide WiFi
+credentials with `sudo nmtui`, including an AP profile named `Hotspot` with shared
+IPv4. From the repository root on the Pi, configure priorities and install:
 
-To turn off hotspot/disconnect from WiFi:
-`sudo nmcli device disconnect <wifi-interface>`
+```bash
+sudo nmcli connection modify "<saved-client-profile>" connection.autoconnect yes connection.autoconnect-priority 100
+sudo nmcli connection modify Hotspot connection.autoconnect yes connection.autoconnect-priority -999 802-11-wireless-security.pmf disable
+sudo bash ServiceSetup/install-network.sh
+sudo systemctl enable --now budenkiln-network.service
+```
 
-To go back to connecting to a wifi:
-`nmcli device wifi connect "<wifi-ssid>" ifname <wifi-interface>`
+Repeat the client-profile command for each desired network; higher priorities win.
+Profiles with autoconnect disabled are excluded. Interface and hotspot profile
+names can be changed in `/etc/default/budenkiln-network`.
 
-Sometimes the WiFi will randomly be unfindable. Restarting wifi usually fixes it:
-`nmcli radio wifi off`
-`nmcli radio wifi on`
+### Manual control
 
-Set the Hotspot to be started on boot by giving it priority:  
-`sudo nmcli connection modify "<connection name>" connection.autoconnect-priority <number bigger than other connections>`  
-and set Autoconnect to `yes`:  
-`sudo nmcli connection modify <Hotspot_Name> connection.autoconnect yes`
+- Force hotspot mode: `sudo touch /run/budenkiln-network/force-hotspot`
+- Resume automatic selection: `sudo rm -f /run/budenkiln-network/force-hotspot`
 
-List saved connections with their priority using:  
-`nmcli -f NAME,UUID,AUTOCONNECT,AUTOCONNECT-PRIORITY c`
+Forcing hotspot mode disconnects SSH over client WiFi. The override also clears
+on reboot. Check status and logs with:
 
-See [Jeff Geerlings post](https://www.jeffgeerling.com/blog/2023/nmcli-wifi-on-raspberry-pi-os-12-bookworm) for more.
+```bash
+systemctl status budenkiln-network.service
+journalctl -u budenkiln-network.service -u budenkiln-network-recovery.service
+```
 
-### Troubleshooting: hotspot visible but clients cannot connect
+After watchdog recovery, inspect the logs and restart `budenkiln-network.service`.
+Stop the service and its recovery timer before using legacy WiFi switching scripts.
+See [detailed setup and recovery instructions](ServiceSetup/networking.txt).
 
-Keep Protected Management Frames (PMF) explicitly **disabled** on the Pi Zero 2 W
-hotspot; do not leave the setting at its default or enable it. PMF compatibility
-issues can prevent clients from connecting even though the hotspot is visible
-([related Raspberry Pi issue](https://github.com/raspberrypi/linux/issues/3619)).
+### Hotspot compatibility
 
+Keep Protected Management Frames (PMF) explicitly **disabled**, rather than at the
+default: clients may see the hotspot but fail to connect due to a
+[Pi WiFi compatibility issue](https://github.com/raspberrypi/linux/issues/3619).
 Check for `1 (disable)` and reconfigure if needed:
 
 ```bash
@@ -77,22 +82,7 @@ nmcli -f 802-11-wireless-security.pmf connection show Hotspot
 sudo nmcli connection modify Hotspot 802-11-wireless-security.pmf disable
 ```
 
-The change takes effect on the next hotspot activation; WPA2/AES remains enabled.
-
-### DNS setup
-
-To setup a custom nameserver, first install dnsmasq.
-Disable the dnsmasq service if using it together with NetworkManager, as NW starts its own instance.
-
-Create `/etc/NetworkManager/dnsmasq.d/budenkiln.conf`
-and add `address=/buden.kiln/<Device IP>`
-
-For Network manager to use that config, create `/etc/NetWorkManager/conf.d/budenkiln.conf`
-and add
-`[main]`
-`dns=dnsmasq`
-
-Then just restart Network manager, maybe kill and start the Hotspot.
+The service enforces this setting; WPA2/AES remains enabled.
 
 ## Using python venv
 Create the virtual environment:  
