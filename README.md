@@ -63,6 +63,22 @@ List saved connections with their priority using:
 
 See [Jeff Geerlings post](https://www.jeffgeerling.com/blog/2023/nmcli-wifi-on-raspberry-pi-os-12-bookworm) for more.
 
+### Troubleshooting: hotspot visible but clients cannot connect
+
+Keep Protected Management Frames (PMF) explicitly **disabled** on the Pi Zero 2 W
+hotspot; do not leave the setting at its default or enable it. PMF compatibility
+issues can prevent clients from connecting even though the hotspot is visible
+([related Raspberry Pi issue](https://github.com/raspberrypi/linux/issues/3619)).
+
+Check for `1 (disable)` and reconfigure if needed:
+
+```bash
+nmcli -f 802-11-wireless-security.pmf connection show Hotspot
+sudo nmcli connection modify Hotspot 802-11-wireless-security.pmf disable
+```
+
+The change takes effect on the next hotspot activation; WPA2/AES remains enabled.
+
 ### DNS setup
 
 To setup a custom nameserver, first install dnsmasq.
