@@ -12,3 +12,8 @@ media
 
 # Mac OS
 .DS_Store
+
+# Built application artifacts
+build/
+dist/
+*.egg-info/

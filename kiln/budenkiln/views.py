@@ -1,13 +1,33 @@
 from django.shortcuts import render, get_object_or_404
-from django.template import Context
 from django.http import JsonResponse, HttpResponse
 from rest_framework import status
 from rest_framework.decorators import api_view
 from budenkiln.models import TemperatureCurve, TemperaturePoint
 from budenkiln.serializers import TemperaturePointSerializer, TemperatureCurveSerializer
 
-import zmq
-import pickle
+from functools import wraps
+from django.db import transaction
+from .rpc import ControllerUnavailable, controller_rpc
+
+
+def controller_errors(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        try:
+            return view(*args, **kwargs)
+        except ControllerUnavailable:
+            return JsonResponse({"error": "Controller unavailable; command delivery may be unknown. Request was not retried."}, status=503)
+    return wrapped
+
+
+def live(request):
+    return JsonResponse({"web": "ok"})
+
+
+@controller_errors
+def ready(request):
+    result = controller_rpc("status", None)
+    return JsonResponse(result, status=200 if result["controller"] else 503)
 
 # Create your views here.
 def index(request):
@@ -24,6 +44,7 @@ def setCurve(request):
     return JsonResponse(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 @api_view(['POST'])
+@controller_errors
 def setPoint(request, name):
     print("SetPoint request for curve {}".format(name))
     curve = get_object_or_404(TemperatureCurve, name=name)
@@ -31,10 +52,9 @@ def setPoint(request, name):
     serializer = TemperaturePointSerializer(data=request.data, many=True)
     if serializer.is_valid():
         # Remove old points and override with new if valid
-        old_points = TemperaturePoint.objects.filter(curve=curve)
-        old_points.delete()
-
-        serializer.save(curve=curve)
+        with transaction.atomic():
+            TemperaturePoint.objects.filter(curve=curve).delete()
+            serializer.save(curve=curve)
         curve_points = curve.get_points_as_dict()
 
         rpc_reply = controller_rpc("set_curve", curve_points)
@@ -43,28 +63,14 @@ def setPoint(request, name):
     return  JsonResponse(serializer.errors, safe=False, status=status.HTTP_400_BAD_REQUEST)
 
 @api_view(['GET'])
+@controller_errors
 def getTemperatureHistory(request):
     temperature_history = controller_rpc("get_temp_history", None)
 
     return JsonResponse(temperature_history)
 
 @api_view(['POST'])
+@controller_errors
 def shutdownBudenkiln(request):
     controller_rpc("shutdown_kiln", None)
     return HttpResponse(status=status.HTTP_200_OK)
-
-def controller_rpc(method, content):
-    context = zmq.Context()
-    socket = context.socket(zmq.REQ)
-    socket.connect("tcp://localhost:5555")
-
-    message = create_rpc_message(method, content)
-    serialized_message = pickle.dumps(message)
-
-    socket.send(serialized_message)
-
-    serialized_reply = socket.recv()
-    return pickle.loads(serialized_reply)
-
-def create_rpc_message(remote_procedure, content):
-    return (remote_procedure, content)

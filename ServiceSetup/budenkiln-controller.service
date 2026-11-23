@@ -1,0 +1,25 @@
+[Unit]
+Description=Budenkiln hardware controller
+After=local-fs.target
+
+[Service]
+Type=simple
+User=budenkiln
+Group=budenkiln-rpc
+SupplementaryGroups=gpio spi i2c
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=/etc/budenkiln/controller.env
+ExecStart=/usr/local/lib/budenkiln/run-release controller
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=8
+RuntimeDirectory=budenkiln-controller
+RuntimeDirectoryMode=0750
+UMask=0007
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/run/budenkiln-controller
+
+[Install]
+WantedBy=multi-user.target

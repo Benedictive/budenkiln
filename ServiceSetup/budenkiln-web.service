@@ -1,0 +1,27 @@
+[Unit]
+Description=Budenkiln Django application server
+After=local-fs.target
+
+[Service]
+Type=simple
+User=budenkiln-web
+Group=budenkiln-http
+SupplementaryGroups=budenkiln-rpc
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=/etc/budenkiln/web.env
+ExecStart=/usr/local/lib/budenkiln/run-release web
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=35
+RuntimeDirectory=budenkiln-web
+RuntimeDirectoryMode=0750
+UMask=0007
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/budenkiln /run/budenkiln-web
+
+[Install]
+WantedBy=multi-user.target

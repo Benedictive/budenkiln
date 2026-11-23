@@ -33,8 +33,8 @@ without stopping the AP; scan failures delay retries by three minutes. Connected
 clients prevent switching. An independent 90-second watchdog restores the hotspot
 and stops the networking service if a switch stalls.
 
-On the deployed Pi, open [budenkiln:8000](http://budenkiln:8000) on the local network,
-or [10.42.0.1:8000](http://10.42.0.1:8000) when connected to its hotspot.
+On the deployed Pi, open [budenkiln](http://budenkiln) on the local network,
+or [10.42.0.1](http://10.42.0.1) when connected to its hotspot. Port 8000 also works.
 
 ### Setup
 
@@ -95,8 +95,13 @@ Deactivate the venv:
 `deactivate`
 
 ## Django
-Start server:  
-`python3 manage.py runserver`
+For production, use Nginx and Gunicorn with separate web/controller services.
+See [packaging, installation and recovery](ServiceSetup/server.txt).
+The production site is available on ports 80 and 8000; restarting the web service
+does not interrupt the hardware controller.
+
+For local development, use `bash start.sh` (mock hardware by default), or start
+only Django with `python3 kiln/manage.py runserver`.
 
 Setup Database:  
 `python3 .\manage.py makemigrations budenkiln` (if required)  
@@ -109,16 +114,15 @@ Setup Database:
 
 ## Local Development without RasPi
 Hardware IO for the RasPi has been abstracted to allow for development on regular desktops.  
-To do so, just set `_developmentMode = True` in `hardware_controller.py`, otherwise `False`.  
+Use `BUDENKILN_HARDWARE=mock` (the development default); production explicitly sets
+`BUDENKILN_HARDWARE=real`.
 This will generate fake sensor input and void GPIO output.  
 Otherwise works as usual, though the start script `start.sh` only works in the appropriate shell as expected.  
 
 ## Systemd for Autostart
-Add the `budenkiln.service` file from the ServiceSetup directory into `/etc/systemd/system`.
-The executable/directory path in the service definition might need to be adapted to the actual code directory.  
-If the start script has been copied over from a windows system, it might not be runnable because of incorrect line
-endings. In that case, convert to unix (i.e. using `dos2unix <file>`) beforehand.  
-See `ServiceSetup/setup.txt` for additional info on systemd setup and commands.  
+The production installer enables `budenkiln-web.service`,
+`budenkiln-controller.service` and Nginx at boot. The older combined
+`budenkiln.service`/`start.sh` launcher is retained for development and rollback.
 
 ## TODO
 - watchdog ?

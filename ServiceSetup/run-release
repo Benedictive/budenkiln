@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+# Resolve once: changing "current" cannot change imports in a running controller.
+release=$(readlink -f /opt/budenkiln/current)
+export BUDENKILN_STATIC_ROOT="$release/static"
+cd "$release"
+case "$1" in
+    controller) exec "$release/venv/bin/budenkiln-controller" ;;
+    web) exec "$release/venv/bin/gunicorn" kiln.wsgi:application \
+        --bind unix:/run/budenkiln-web/gunicorn.sock --umask 0o007 \
+        --workers 1 --worker-class gthread --threads 2 --worker-connections 64 \
+        --timeout 30 --graceful-timeout 20 --error-logfile - --no-control-socket ;;
+    *) echo 'Usage: run-release web|controller' >&2; exit 2 ;;
+esac

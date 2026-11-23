@@ -1,0 +1,19 @@
+# Existing working hardware baseline; RPi.GPIO comes from Raspberry Pi OS.
+sysv_ipc==1.2.0
+# Blinka declares this dependency on ARM; it was missing in the old venv.
+# The kiln does not use WS281x LEDs, but pin it to keep the environment complete.
+rpi-ws281x==5.0.0; platform_machine == "aarch64" or platform_machine == "armv7l" or platform_machine == "armv6l"
+Adafruit-Blinka==8.53.0
+adafruit-circuitpython-busdevice==5.2.11
+adafruit-circuitpython-connectionmanager==3.1.3
+adafruit-circuitpython-max31855==3.2.23
+adafruit-circuitpython-requests==4.1.9
+adafruit-circuitpython-typing==1.11.2
+Adafruit-PlatformDetect==3.77.0
+Adafruit-PureIO==1.1.11
+binho-host-adapter==0.1.6
+pyftdi==0.56.0
+pyserial==3.5
+pyusb==1.3.1
+typing_extensions==4.12.2
+tzdata==2025.1
