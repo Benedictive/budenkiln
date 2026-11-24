@@ -1,6 +1,6 @@
 # ignore the python virtual environment
-kiln/.pyvenv/
 .pyvenv
+.venv/
 
 # Django #
 *.log

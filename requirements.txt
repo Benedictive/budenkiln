@@ -1,2 +1,0 @@
--r requirements-web.txt
--r requirements-hardware.txt

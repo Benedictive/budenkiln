@@ -1,128 +1,42 @@
 # Budenkiln
 
-Web-enabled hardening and tempering kiln for the forge.
+Web controls and a Raspberry Pi controller for an electric hardening and tempering
+kiln. Lets you configure arbitrary temperature curves which the kiln will follow by switchin the heater.
 
-## Requirements
-SPI:  
-On RasPi:  
-`sudo raspi-config`  
-select: interfacing options > SPI > enable  
-Python dependencies:  
-`RPi.GPIO` has to be installed separately via the package manager.
-`sudo apt-get install python3-rpi.gpio`
-See requirements.txt, or:  
-`pip install -r requirements.txt`
-The core dependencies are:
-- django - Hosting the web-interface
-- djangorestframework - Providing web-interface API
-- pyzmq - IPC between server and controller
-- RPi.GPIO
-- Adafruit-Blinka - Provides circuitpython environment for embedded capability
-- adafruit-circuitpython-max31855 - Lib for talking to the max31855 chip
+## Using the kiln
 
-Note:  
-Sometimes Adafruit misidentifies the device for some reason. In that case, try
-`pip install --upgrade --force-reinstall adafruit-blinka Adafruit-PlatformDetect`
-to force the newest version of Adafruit-PlatformDetect.
+Open [budenkiln](http://budenkiln) on the local network, or
+[10.42.0.1](http://10.42.0.1) when connected to its hotspot. Port 8000 also works.
+Nginx/Gunicorn serve the UI and API independently of the hardware controller.
 
-## Networking
+The networking service prefers saved networks and falls back to a hotspot if none are available.
+It checks for known networks every 30 seconds when no hotspot clients are
+connected; This allows for network connected uses in a maintenance or dev environment,
+while also allowing for usage outside any existing networking.
 
-`budenkiln-network.service` prefers saved WiFi networks and falls back to the
-`budenkiln` hotspot. With no hotspot clients connected, it checks every 30 seconds
-without stopping the AP; scan failures delay retries by three minutes. Connected
-clients prevent switching. An independent 90-second watchdog restores the hotspot
-and stops the networking service if a switch stalls.
+## Local development
 
-On the deployed Pi, open [budenkiln](http://budenkiln) on the local network,
-or [10.42.0.1](http://10.42.0.1) when connected to its hotspot. Port 8000 also works.
-
-### Setup
-
-Requires system Python 3, NetworkManager, `iw` and systemd. Save system-wide WiFi
-credentials with `sudo nmtui`, including an AP profile named `Hotspot` with shared
-IPv4. From the repository root on the Pi, configure priorities and install:
+Use Python 3.13 to match the Pi. Mock hardware requires only the web dependencies:
 
 ```bash
-sudo nmcli connection modify "<saved-client-profile>" connection.autoconnect yes connection.autoconnect-priority 100
-sudo nmcli connection modify Hotspot connection.autoconnect yes connection.autoconnect-priority -999 802-11-wireless-security.pmf disable
-sudo bash ServiceSetup/install-network.sh
-sudo systemctl enable --now budenkiln-network.service
+python3.13 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements/web.txt
+pip install --no-deps -e .
+bash scripts/dev.sh
 ```
 
-Repeat the client-profile command for each desired network; higher priorities win.
-Profiles with autoconnect disabled are excluded. Interface and hotspot profile
-names can be changed in `/etc/default/budenkiln-network`.
+The development launcher uses an isolated mock controller and cleans up both
+processes on exit. See [development and tests](docs/development.md).
 
-### Manual control
+## Documentation
 
-- Force hotspot mode: `sudo touch /run/budenkiln-network/force-hotspot`
-- Resume automatic selection: `sudo rm -f /run/budenkiln-network/force-hotspot`
+- [Codebase and architecture](docs/codebase.md)
+- [Production deployment](docs/deployment.md)
+- [Networking and hotspot compatibility](docs/networking.md)
+- [Operations, configuration and recovery](docs/operations.md)
+- [Documentation index](docs/README.md)
 
-Forcing hotspot mode disconnects SSH over client WiFi. The override also clears
-on reboot. Check status and logs with:
-
-```bash
-systemctl status budenkiln-network.service
-journalctl -u budenkiln-network.service -u budenkiln-network-recovery.service
-```
-
-After watchdog recovery, inspect the logs and restart `budenkiln-network.service`.
-Stop the service and its recovery timer before using legacy WiFi switching scripts.
-See [detailed setup and recovery instructions](ServiceSetup/networking.txt).
-
-### Hotspot compatibility
-
-Keep Protected Management Frames (PMF) explicitly **disabled**, rather than at the
-default: clients may see the hotspot but fail to connect due to a
-[Pi WiFi compatibility issue](https://github.com/raspberrypi/linux/issues/3619).
-Check for `1 (disable)` and reconfigure if needed:
-
-```bash
-nmcli -f 802-11-wireless-security.pmf connection show Hotspot
-sudo nmcli connection modify Hotspot 802-11-wireless-security.pmf disable
-```
-
-The service enforces this setting; WPA2/AES remains enabled.
-
-## Using python venv
-Create the virtual environment:  
-`python3 -m venv .pyvenv`  
-Environment names other than `.pyvenv` are possible, but are not yet covered by `.gitignore`.  
-Activate the venv (linux - command will vary based on OS):  
-`source .pyvenv/bin/activate`  
-Then work like normal (i.e. pip install)  
-Deactivate the venv:  
-`deactivate`
-
-## Django
-For production, use Nginx and Gunicorn with separate web/controller services.
-See [packaging, installation and recovery](ServiceSetup/server.txt).
-The production site is available on ports 80 and 8000; restarting the web service
-does not interrupt the hardware controller.
-
-For local development, use `bash start.sh` (mock hardware by default), or start
-only Django with `python3 kiln/manage.py runserver`.
-
-Setup Database:  
-`python3 .\manage.py makemigrations budenkiln` (if required)  
-`python3 .\manage.py migrate`
-
-## Remote RasPi Development (VS Code)
-1. Install `Remote - SSH` extension
-2. Install `Python/Pylance` extension on remote host  
-(open extension explorer, should show "Install in SSH: \<Host IP>")  
-
-## Local Development without RasPi
-Hardware IO for the RasPi has been abstracted to allow for development on regular desktops.  
-Use `BUDENKILN_HARDWARE=mock` (the development default); production explicitly sets
-`BUDENKILN_HARDWARE=real`.
-This will generate fake sensor input and void GPIO output.  
-Otherwise works as usual, though the start script `start.sh` only works in the appropriate shell as expected.  
-
-## Systemd for Autostart
-The production installer enables `budenkiln-web.service`,
-`budenkiln-controller.service` and Nginx at boot. The older combined
-`budenkiln.service`/`start.sh` launcher is retained for development and rollback.
-
-## TODO
-- watchdog ?
+Application code lives in `src/budenkiln/`; standalone OS networking logic in
+`system/networking/`; service definitions/configuration in `deploy/`; executable
+helpers in `scripts/`; and tests in `tests/`.

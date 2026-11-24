@@ -4,8 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "budenkiln"
-version = "0.2.0"
+version = "0.3.0"
 description = "Web controls and hardware controller for an electric kiln"
+readme = "README.md"
 requires-python = ">=3.11,<3.15"
 dependencies = [
     "Django>=5.2,<5.3",
@@ -15,17 +16,16 @@ dependencies = [
 ]
 
 [project.scripts]
-budenkiln-controller = "hardware_controller:main"
-budenkiln-manage = "budenkiln_cli:manage"
+budenkiln-controller = "budenkiln.controller.service:main"
+budenkiln-manage = "budenkiln.cli:manage"
 
 [tool.setuptools]
 include-package-data = false
-packages = ["kiln", "budenkiln", "budenkiln.migrations"]
-py-modules = ["hardware_controller", "hardware_interface", "mock_hardware_interface", "budenkiln_cli"]
+package-dir = {"" = "src"}
 
-[tool.setuptools.package-dir]
-kiln = "kiln/kiln"
-budenkiln = "kiln/budenkiln"
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = false
 
 [tool.setuptools.package-data]
-budenkiln = ["templates/budenkiln/*.html", "static/budenkiln/*.js"]
+"budenkiln.web" = ["templates/budenkiln/*.html", "static/budenkiln/*.js"]

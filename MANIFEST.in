@@ -1,0 +1,12 @@
+include README.md
+recursive-include docs *.md
+recursive-include requirements *.txt
+recursive-include deploy *.service *.timer *.conf *.in *.example
+recursive-include scripts *.py *.sh run-release
+recursive-include system *.py
+recursive-include tests *.py
+global-exclude *.py[cod]
+prune build
+prune dist
+prune .venv
+prune .pyvenv
