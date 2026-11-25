@@ -153,7 +153,7 @@ class NetworkManager:
 
 class NetworkPolicy:
     def __init__(self, backend, override, clock=time.monotonic,
-                 scan_interval=30, failed_scan_interval=180):
+                 scan_interval=30, failed_scan_interval=180, startup_grace=30):
         self.backend = backend
         self.override = override
         self.clock = clock
@@ -161,8 +161,29 @@ class NetworkPolicy:
         self.failed_scan_interval = failed_scan_interval
         self.next_scan = 0
         self.pending_since = None
+        self.startup_until = self.clock() + startup_grace
 
-    def restore_hotspot(self):
+    def client_has_priority(self, status):
+        ap = status.uuid == self.backend.hotspot_uuid and status.state == 100
+        if status.state == 100 and not ap:
+            self.pending_since = None
+            return True
+        if 40 <= status.state < 100 or status.state == 110:
+            if self.pending_since is None:
+                self.pending_since = self.clock()
+            return self.clock() - self.pending_since < 30
+        self.pending_since = None
+        return False
+
+    def restore_hotspot(self, force=False):
+        if not force:
+            # Arming the watchdog also takes time: check again immediately before
+            # replacing the link, rather than using tick's earlier snapshot.
+            status = self.backend.status()
+            ap = status.uuid == self.backend.hotspot_uuid and status.state == 100
+            if self.client_has_priority(status) or (ap and self.backend.has_clients()):
+                self.backend.disarm_recovery()
+                return
         if not self.backend.activate(self.backend.hotspot_uuid):
             # Keep the independent timer armed if immediate recovery fails.
             raise NetworkError("Hotspot activation failed; recovery timer remains armed")
@@ -180,6 +201,9 @@ class NetworkPolicy:
             # A station may join while the watchdog is being armed, too.
             try:
                 status = self.backend.status()
+                if self.client_has_priority(status):
+                    self.backend.disarm_recovery()
+                    return
                 if status.uuid == self.backend.hotspot_uuid and status.state == 100:
                     if self.backend.has_clients():
                         self.backend.disarm_recovery()
@@ -206,23 +230,19 @@ class NetworkPolicy:
         if self.override.exists():
             if not ap:
                 backend.arm_recovery()
-                self.restore_hotspot()
+                self.restore_hotspot(force=True)
             return
-        if status.state == 100 and not ap:
-            # Any working client network counts, regardless of Internet access.
-            self.pending_since = None
+        if self.client_has_priority(status):
             return
         if 40 <= status.state < 100 or status.state == 110:
-            # Let NetworkManager's own boot/reconnect attempt finish, but bound it.
-            if self.pending_since is None:
-                self.pending_since = self.clock()
-            if self.clock() - self.pending_since < 30:
-                return
             backend.arm_recovery()
             self.restore_hotspot()
             self.pending_since = None
             return
-        self.pending_since = None
+        # NetworkManager starts asynchronously, even after its service is active.
+        # Give its initial scan/autoconnect a chance before competing with it.
+        if self.clock() < self.startup_until:
+            return
         if ap and backend.has_clients():
             # Wait a full interval after the last observed client, avoiding a flap.
             self.next_scan = self.clock() + self.scan_interval
@@ -248,7 +268,13 @@ class NetworkPolicy:
                 break
         delay = self.failed_scan_interval if failed_scan else self.scan_interval
         self.next_scan = self.clock() + delay
-        # Recheck after scanning: a client may have joined during the scan.
+        # Scanning/profile lookup can race NetworkManager's own autoconnect.
+        # In particular, EAGAIN can mean a connection is already being made.
+        status = backend.status()
+        ap = status.uuid == backend.hotspot_uuid and status.state == 100
+        if self.client_has_priority(status):
+            return
+        # A hotspot client may also have joined during the scan.
         if ap and backend.has_clients():
             return
         candidates = [profile for profile in profiles if profile.ssid in visible]

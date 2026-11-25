@@ -6,6 +6,8 @@ NetworkManager and `iw`. It is installed independently of the application venv.
 ## Policy
 
 - Prefer a working saved client network at startup; otherwise start `Hotspot`.
+  Allow 30 seconds for NetworkManager's initial autoconnect. Recheck link state
+  after scanning and before switching so a scan error cannot interrupt a join.
 - Only saved client profiles with autoconnect enabled are candidates. Higher
   priorities win; ties prefer more recently used profiles. Internet is not required.
 - Preserve an AP with associated or authenticating clients. When idle, scan saved

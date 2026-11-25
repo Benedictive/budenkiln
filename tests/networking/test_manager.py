@@ -72,7 +72,100 @@ class PolicyTests(unittest.TestCase):
         self.backend = Backend(self.clock)
         self.override = unittest.mock.Mock()
         self.override.exists.return_value = False
+        self.policy = NetworkPolicy(self.backend, self.override, self.clock, startup_grace=0)
+
+    def test_startup_grace_leaves_time_for_networkmanager_autoconnect(self):
+        self.backend.current = Status("--", 30)
         self.policy = NetworkPolicy(self.backend, self.override, self.clock)
+        for second in (0, 5, 29):
+            self.clock.now = second
+            self.policy.tick()
+        self.assertEqual(self.backend.calls, [])
+        self.clock.now = 30
+        self.policy.tick()
+        self.assertEqual(self.backend.current.uuid, "client")
+
+    def test_startup_grace_still_falls_back_when_no_network_is_available(self):
+        self.backend.current = Status("--", 30)
+        self.backend.visible.clear()
+        self.policy = NetworkPolicy(self.backend, self.override, self.clock)
+        self.policy.tick()
+        self.clock.now = 30
+        self.policy.tick()
+        self.assertEqual(self.backend.current.uuid, "ap")
+
+    def test_startup_grace_also_avoids_scanning_a_newly_started_hotspot(self):
+        self.policy = NetworkPolicy(self.backend, self.override, self.clock)
+        for second in (0, 5, 29):
+            self.clock.now = second
+            self.policy.tick()
+        self.assertEqual(self.backend.calls, [])
+        self.clock.now = 30
+        self.policy.tick()
+        self.assertEqual(self.backend.current.uuid, "client")
+
+    def test_autoconnect_during_scan_is_not_interrupted(self):
+        for scan_fails in (False, True):
+            for state in (60, 100):
+                with self.subTest(scan_fails=scan_fails, state=state):
+                    self.setUp()
+                    self.backend.current = Status("--", 30)
+
+                    def scan(ssid):
+                        self.backend.current = Status("client", state)
+                        if scan_fails:
+                            raise NetworkError("Resource temporarily unavailable (-11)")
+                        return True
+
+                    with patch.object(self.backend, "scan", side_effect=scan):
+                        self.policy.tick()
+                    self.assertEqual(self.backend.current, Status("client", state))
+                    self.assertEqual(self.backend.calls, [])
+                    # The scan retry delay must not force AP mode on the next tick.
+                    self.clock.now = 5
+                    self.policy.tick()
+                    self.assertEqual(self.backend.calls, [])
+
+    def test_autoconnect_started_during_scan_remains_bounded(self):
+        self.backend.current = Status("--", 30)
+
+        def scan(ssid):
+            self.backend.current = Status("client", 60)
+            raise NetworkError("Resource temporarily unavailable (-11)")
+
+        with patch.object(self.backend, "scan", side_effect=scan):
+            self.policy.tick()
+        self.clock.now = 30
+        self.policy.tick()
+        self.assertEqual(self.backend.current.uuid, "ap")
+
+    def test_autoconnect_during_watchdog_arming_prevents_switch(self):
+        original = self.backend.arm_recovery
+
+        def arm_and_connect():
+            original()
+            self.backend.current = Status("client", 100)
+
+        with patch.object(self.backend, "arm_recovery", side_effect=arm_and_connect):
+            self.policy.tick()
+        self.assertEqual(self.backend.current.uuid, "client")
+        self.assertFalse(self.backend.armed)
+        self.assertFalse(any(c[0] == "activate" for c in self.backend.calls))
+
+    def test_autoconnect_during_watchdog_arming_prevents_fallback(self):
+        self.backend.current = Status("--", 30)
+        self.backend.visible.clear()
+        original = self.backend.arm_recovery
+
+        def arm_and_connect():
+            original()
+            self.backend.current = Status("client", 60)
+
+        with patch.object(self.backend, "arm_recovery", side_effect=arm_and_connect):
+            self.policy.tick()
+        self.assertEqual(self.backend.current, Status("client", 60))
+        self.assertFalse(self.backend.armed)
+        self.assertFalse(any(c[0] == "activate" for c in self.backend.calls))
 
     def test_boot_connects_visible_saved_profile_with_watchdog(self):
         self.backend.current = Status("--", 30)
