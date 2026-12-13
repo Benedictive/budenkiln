@@ -18,6 +18,7 @@ RECOVERY_TIMER = "budenkiln-network-recovery.timer"
 SERVICE = "budenkiln-network.service"
 IDLE_INTERVAL = 30
 FAILED_SCAN_INTERVAL = 180
+HOTSPOT_ACTIVATION_GRACE = 15
 
 
 class NetworkError(RuntimeError):
@@ -36,6 +37,10 @@ class Profile:
 class Status:
     uuid: str
     state: int
+
+    @property
+    def activating(self):
+        return 40 <= self.state < 100
 
 
 def scan_ssids(output):
@@ -161,16 +166,34 @@ class NetworkPolicy:
         self.hotspot_started = runtime / "hotspot-started"
         self.idle_since = None
         self.scan_after = 0
+        self.hotspot_activating_since = None
         self.reconnecting_since = None
 
     def is_hotspot(self, status):
         return status.state == 100 and status.uuid == self.backend.hotspot_uuid
+
+    def waiting_for_hotspot(self, status):
+        if status.uuid != self.backend.hotspot_uuid or not status.activating:
+            self.hotspot_activating_since = None
+            return False
+        now = self.clock()
+        if self.hotspot_activating_since is None:
+            self.hotspot_activating_since = now
+            LOG.info("Waiting for NetworkManager to finish starting the hotspot")
+        return now - self.hotspot_activating_since < HOTSPOT_ACTIVATION_GRACE
 
     def restore_hotspot(self, *, force=False):
         # Also used after a failed switch, when the watchdog is already armed.
         backend = self.backend
         backend.arm_recovery()
         status = backend.status()
+        if force:
+            # NetworkManager can start the hotspot while we arm the watchdog.
+            if self.waiting_for_hotspot(status):
+                backend.disarm_recovery()
+                return False
+            if self.hotspot_activating_since is not None:
+                LOG.warning("Hotspot activation stalled; retrying")
         # The hotspot may have stayed up, or a reconnect may have finished.
         keep_link = self.is_hotspot(status) or (status.state == 100 and not force)
         if not keep_link and not backend.activate(backend.hotspot_uuid):
@@ -178,6 +201,7 @@ class NetworkPolicy:
         backend.disarm_recovery()
         self.idle_since = None
         self.reconnecting_since = None
+        return True
 
     def switch(self, candidates):
         backend = self.backend
@@ -242,17 +266,20 @@ class NetworkPolicy:
         ap = self.is_hotspot(status)
         forced = self.override.exists()
         first_start = not self.hotspot_started.exists()
-        if first_start or forced:
-            if not ap:
-                self.restore_hotspot(force=True)
-                ap = True
-            # /run survives service restarts and is cleared by a reboot.
-            if first_start:
-                self.hotspot_started.touch()
-                LOG.info("Startup hotspot is ready")
-            if forced:
-                self.idle_since = None
+        if not ap:
+            self.idle_since = None
+        if not ap and (first_start or forced):
+            if self.waiting_for_hotspot(status) or not self.restore_hotspot(force=True):
                 return
+            ap = True
+        self.hotspot_activating_since = None
+        # /run survives service restarts and is cleared by a reboot.
+        if first_start:
+            self.hotspot_started.touch()
+            LOG.info("Startup hotspot is ready")
+        if forced:
+            self.idle_since = None
+            return
 
         if ap:
             self.reconnecting_since = None
@@ -266,12 +293,11 @@ class NetworkPolicy:
                 self.scan_hotspot()
             return
 
-        self.idle_since = None
         if status.state == 100:
             # A local connection is useful even without Internet access.
             self.reconnecting_since = None
             return
-        if 40 <= status.state < 100 or status.state == 110:
+        if status.activating or status.state == 110:
             if self.reconnecting_since is None:
                 self.reconnecting_since = self.clock()
             if self.clock() - self.reconnecting_since < 30:

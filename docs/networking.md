@@ -9,9 +9,10 @@ The hotspot is the default way to use the kiln. Joining a saved Wi-Fi network
 is useful for maintenance and development.
 
 - On the first service start of each boot, make the hotspot available even if
-  NetworkManager has already joined a saved network. Give users at least 30
-  seconds to connect after the hotspot is ready. Restarting the service later
-  keeps a working client connection.
+  NetworkManager has already joined a saved network. If NetworkManager is
+  already bringing up the hotspot, give it up to 15 seconds to finish before
+  retrying. Give users at least 30 seconds to connect after the hotspot is ready.
+  Restarting the service later keeps a working client connection.
 - Keep the hotspot up while any device is connecting or connected. After 30
   seconds with no clients, scan for known networks with the hotspot still up.
   Repeat every 30 seconds while idle, or after three minutes if a scan fails

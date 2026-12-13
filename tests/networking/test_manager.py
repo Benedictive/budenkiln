@@ -93,6 +93,56 @@ class PolicyTests(unittest.TestCase):
         self.tick_at(50)
         self.assertEqual(self.backend.current.uuid, "client")
 
+    def test_boot_waits_for_hotspot_and_starts_idle_timer_when_ready(self):
+        self.backend.current = Status("ap", 70)  # IP configuration in progress.
+        self.tick_at(0)
+        self.tick_at(5)
+        self.assertFalse((self.runtime / "hotspot-started").exists())
+        self.assertEqual(self.backend.calls, [])
+
+        self.backend.current = Status("ap", 100)
+        self.tick_at(10)
+        self.assertTrue((self.runtime / "hotspot-started").exists())
+        self.tick_at(39)
+        self.assertEqual(self.backend.calls, [])
+        self.tick_at(40)
+        self.assertEqual(self.backend.current.uuid, "client")
+
+    def test_boot_retries_stalled_hotspot_after_grace_period(self):
+        self.backend.current = Status("ap", 70)
+        self.tick_at(0)
+        self.backend.current = Status("ap", 80)
+        self.tick_at(14)
+        self.assertEqual(self.backend.calls, [])
+        self.tick_at(15)
+        self.assertEqual(self.backend.calls, [("arm",), ("activate", "ap"), ("disarm",)])
+        # The retry completes at t=35, which starts a fresh idle window.
+        self.tick_at(64)
+        self.assertNotIn(("scan", CLIENT.ssid), self.backend.calls)
+        self.tick_at(65)
+        self.assertEqual(self.backend.current.uuid, "client")
+
+    def test_boot_retries_failed_hotspot_without_waiting_for_grace_period(self):
+        self.backend.current = Status("ap", 70)
+        self.tick_at(0)
+        self.backend.current = Status("ap", 120)
+        self.tick_at(5)
+        self.assertEqual(self.backend.current, Status("ap", 100))
+        self.assertIn(("activate", "ap"), self.backend.calls)
+
+    def test_hotspot_starting_while_watchdog_arms_is_left_to_finish(self):
+        self.backend.current = Status("--", 30)
+        original = self.backend.arm_recovery
+
+        def arm_and_start():
+            original()
+            self.backend.current = Status("ap", 70)
+
+        with patch.object(self.backend, "arm_recovery", side_effect=arm_and_start):
+            self.tick_at(0)
+        self.assertEqual(self.backend.calls, [("arm",), ("disarm",)])
+        self.assertFalse((self.runtime / "hotspot-started").exists())
+
     def test_first_start_uses_hotspot_even_if_networkmanager_already_joined(self):
         self.backend.current = Status("client", 100)
         self.tick_at(0)
