@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Select saved Wi-Fi networks or a fallback AP using NetworkManager and iw."""
+"""Start the kiln hotspot and look for saved Wi-Fi while it is idle."""
 
 import argparse
 from dataclasses import dataclass
@@ -16,6 +16,8 @@ import time
 LOG = logging.getLogger("budenkiln-network")
 RECOVERY_TIMER = "budenkiln-network-recovery.timer"
 SERVICE = "budenkiln-network.service"
+IDLE_INTERVAL = 30
+FAILED_SCAN_INTERVAL = 180
 
 
 class NetworkError(RuntimeError):
@@ -152,138 +154,129 @@ class NetworkManager:
 
 
 class NetworkPolicy:
-    def __init__(self, backend, override, clock=time.monotonic,
-                 scan_interval=30, failed_scan_interval=180, startup_grace=30):
+    def __init__(self, backend, runtime, clock=time.monotonic):
         self.backend = backend
-        self.override = override
         self.clock = clock
-        self.scan_interval = scan_interval
-        self.failed_scan_interval = failed_scan_interval
-        self.next_scan = 0
-        self.pending_since = None
-        self.startup_until = self.clock() + startup_grace
+        self.override = runtime / "force-hotspot"
+        self.hotspot_started = runtime / "hotspot-started"
+        self.idle_since = None
+        self.scan_after = 0
+        self.reconnecting_since = None
 
-    def client_has_priority(self, status):
-        ap = status.uuid == self.backend.hotspot_uuid and status.state == 100
-        if status.state == 100 and not ap:
-            self.pending_since = None
-            return True
-        if 40 <= status.state < 100 or status.state == 110:
-            if self.pending_since is None:
-                self.pending_since = self.clock()
-            return self.clock() - self.pending_since < 30
-        self.pending_since = None
-        return False
+    def is_hotspot(self, status):
+        return status.state == 100 and status.uuid == self.backend.hotspot_uuid
 
-    def restore_hotspot(self, force=False):
-        if not force:
-            # Arming the watchdog also takes time: check again immediately before
-            # replacing the link, rather than using tick's earlier snapshot.
-            status = self.backend.status()
-            ap = status.uuid == self.backend.hotspot_uuid and status.state == 100
-            if self.client_has_priority(status) or (ap and self.backend.has_clients()):
-                self.backend.disarm_recovery()
-                return
-        if not self.backend.activate(self.backend.hotspot_uuid):
-            # Keep the independent timer armed if immediate recovery fails.
+    def restore_hotspot(self, *, force=False):
+        # Also used after a failed switch, when the watchdog is already armed.
+        backend = self.backend
+        backend.arm_recovery()
+        status = backend.status()
+        # The hotspot may have stayed up, or a reconnect may have finished.
+        keep_link = self.is_hotspot(status) or (status.state == 100 and not force)
+        if not keep_link and not backend.activate(backend.hotspot_uuid):
             raise NetworkError("Hotspot activation failed; recovery timer remains armed")
-        self.backend.disarm_recovery()
+        backend.disarm_recovery()
+        self.idle_since = None
+        self.reconnecting_since = None
 
-    def switch(self, profiles):
-        # One bounded selection round; leave headroom under the 90-second watchdog.
-        self.backend.arm_recovery()
+    def switch(self, candidates):
+        backend = self.backend
+        backend.arm_recovery()
         deadline = self.clock() + 60
         attempted = False
-        for profile in profiles:
+        for profile in candidates:
+            if self.override.exists() and not attempted:
+                backend.disarm_recovery()
+                return
+            try:
+                status = backend.status()
+                if self.is_hotspot(status):
+                    if backend.has_clients():
+                        self.idle_since = None
+                        backend.disarm_recovery()
+                        return
+                elif not attempted or status.state == 100:
+                    # The link changed during discovery or a working connection
+                    # appeared after an activation command reported failure.
+                    backend.disarm_recovery()
+                    return
+            except NetworkError:
+                if not attempted:
+                    backend.disarm_recovery()
+                raise
             remaining = int(deadline - self.clock())
             if remaining < 5:
                 break
-            # A station may join while the watchdog is being armed, too.
-            try:
-                status = self.backend.status()
-                if self.client_has_priority(status):
-                    self.backend.disarm_recovery()
-                    return
-                if status.uuid == self.backend.hotspot_uuid and status.state == 100:
-                    if self.backend.has_clients():
-                        self.backend.disarm_recovery()
-                        return
-            except NetworkError:
-                if not attempted:
-                    # No link change occurred: do not leave a watchdog that could
-                    # later interrupt clients just because station inspection failed.
-                    self.backend.disarm_recovery()
-                raise
-            LOG.info("Trying saved Wi-Fi profile %s (%r)", profile.uuid, profile.ssid)
             attempted = True
-            if self.backend.activate(profile.uuid, timeout=min(20, remaining)):
-                self.backend.disarm_recovery()
+            LOG.info("Trying saved Wi-Fi profile %s (%r)", profile.uuid, profile.ssid)
+            if backend.activate(profile.uuid, timeout=min(20, remaining)):
+                backend.disarm_recovery()
                 LOG.info("Connected to %r", profile.ssid)
                 return
-        LOG.info("No candidate connected; restoring hotspot")
+        LOG.info("No candidate activation succeeded; checking fallback")
         self.restore_hotspot()
 
-    def tick(self):
+    def scan_hotspot(self):
         backend = self.backend
-        status = backend.status()
-        ap = status.uuid == backend.hotspot_uuid and status.state == 100
-        if self.override.exists():
-            if not ap:
-                backend.arm_recovery()
-                self.restore_hotspot(force=True)
-            return
-        if self.client_has_priority(status):
-            return
-        if 40 <= status.state < 100 or status.state == 110:
-            backend.arm_recovery()
-            self.restore_hotspot()
-            self.pending_since = None
-            return
-        # NetworkManager starts asynchronously, even after its service is active.
-        # Give its initial scan/autoconnect a chance before competing with it.
-        if self.clock() < self.startup_until:
-            return
-        if ap and backend.has_clients():
-            # Wait a full interval after the last observed client, avoiding a flap.
-            self.next_scan = self.clock() + self.scan_interval
-            return
-        if self.clock() < self.next_scan:
-            if not ap:
-                backend.arm_recovery()
-                self.restore_hotspot()
-            return
         profiles = backend.profiles()
         visible = set()
-        failed_scan = False
         for ssid in dict.fromkeys(profile.ssid for profile in profiles):
-            if ap and backend.has_clients():
-                self.next_scan = self.clock() + self.scan_interval
+            if backend.has_clients():
+                self.idle_since = None
                 return
             try:
                 if backend.scan(ssid):
                     visible.add(ssid)
             except NetworkError as exc:
+                self.scan_after = self.clock() + FAILED_SCAN_INTERVAL
                 LOG.warning("Scan failed; keeping hotspot available: %s", exc)
-                failed_scan = True
-                break
-        delay = self.failed_scan_interval if failed_scan else self.scan_interval
-        self.next_scan = self.clock() + delay
-        # Scanning/profile lookup can race NetworkManager's own autoconnect.
-        # In particular, EAGAIN can mean a connection is already being made.
-        status = backend.status()
-        ap = status.uuid == backend.hotspot_uuid and status.state == 100
-        if self.client_has_priority(status):
-            return
-        # A hotspot client may also have joined during the scan.
-        if ap and backend.has_clients():
-            return
+                return
+        self.scan_after = self.clock() + IDLE_INTERVAL
         candidates = [profile for profile in profiles if profile.ssid in visible]
         if candidates:
             self.switch(candidates)
-            self.next_scan = self.clock() + delay
-        elif not ap:
-            backend.arm_recovery()
-            self.restore_hotspot()
+
+    def tick(self):
+        backend = self.backend
+        status = backend.status()
+        ap = self.is_hotspot(status)
+        forced = self.override.exists()
+        first_start = not self.hotspot_started.exists()
+        if first_start or forced:
+            if not ap:
+                self.restore_hotspot(force=True)
+                ap = True
+            # /run survives service restarts and is cleared by a reboot.
+            if first_start:
+                self.hotspot_started.touch()
+                LOG.info("Startup hotspot is ready")
+            if forced:
+                self.idle_since = None
+                return
+
+        if ap:
+            self.reconnecting_since = None
+            if backend.has_clients():
+                self.idle_since = None
+                return
+            now = self.clock()
+            if self.idle_since is None:
+                self.idle_since = now
+            if now >= max(self.idle_since + IDLE_INTERVAL, self.scan_after):
+                self.scan_hotspot()
+            return
+
+        self.idle_since = None
+        if status.state == 100:
+            # A local connection is useful even without Internet access.
+            self.reconnecting_since = None
+            return
+        if 40 <= status.state < 100 or status.state == 110:
+            if self.reconnecting_since is None:
+                self.reconnecting_since = self.clock()
+            if self.clock() - self.reconnecting_since < 30:
+                return
+        self.restore_hotspot()
 
 
 def main():
@@ -306,7 +299,7 @@ def main():
     with (runtime / "lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         backend.prepare()
-        policy = NetworkPolicy(backend, runtime / "force-hotspot")
+        policy = NetworkPolicy(backend, runtime)
         def stop(*_):
             raise SystemExit(0)
 

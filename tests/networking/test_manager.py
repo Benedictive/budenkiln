@@ -1,5 +1,7 @@
 """Policy and failure tests; no network access or root privileges required."""
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -63,6 +65,7 @@ class Backend:
         if uuid in self.successful:
             self.current = Status(uuid, 100)
             return True
+        self.current = Status("--", 30)
         return False
 
 
@@ -70,143 +73,64 @@ class PolicyTests(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()
         self.backend = Backend(self.clock)
-        self.override = unittest.mock.Mock()
-        self.override.exists.return_value = False
-        self.policy = NetworkPolicy(self.backend, self.override, self.clock, startup_grace=0)
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.runtime = Path(directory.name)
+        self.policy = NetworkPolicy(self.backend, self.runtime, self.clock)
 
-    def test_startup_grace_leaves_time_for_networkmanager_autoconnect(self):
-        self.backend.current = Status("--", 30)
-        self.policy = NetworkPolicy(self.backend, self.override, self.clock)
-        for second in (0, 5, 29):
-            self.clock.now = second
-            self.policy.tick()
-        self.assertEqual(self.backend.calls, [])
-        self.clock.now = 30
+    def tick_at(self, second):
+        self.clock.now = second
         self.policy.tick()
-        self.assertEqual(self.backend.current.uuid, "client")
 
-    def test_startup_grace_still_falls_back_when_no_network_is_available(self):
+    def test_boot_starts_hotspot_before_trying_visible_saved_network(self):
         self.backend.current = Status("--", 30)
-        self.backend.visible.clear()
-        self.policy = NetworkPolicy(self.backend, self.override, self.clock)
-        self.policy.tick()
-        self.clock.now = 30
-        self.policy.tick()
+        self.tick_at(0)
         self.assertEqual(self.backend.current.uuid, "ap")
-
-    def test_startup_grace_also_avoids_scanning_a_newly_started_hotspot(self):
-        self.policy = NetworkPolicy(self.backend, self.override, self.clock)
-        for second in (0, 5, 29):
-            self.clock.now = second
-            self.policy.tick()
-        self.assertEqual(self.backend.calls, [])
-        self.clock.now = 30
-        self.policy.tick()
+        self.assertEqual(self.backend.calls, [("arm",), ("activate", "ap"), ("disarm",)])
+        # Fake hotspot activation finishes at t=20, so the first scan is at t=50.
+        self.tick_at(49)
+        self.assertNotIn(("scan", CLIENT.ssid), self.backend.calls)
+        self.tick_at(50)
         self.assertEqual(self.backend.current.uuid, "client")
 
-    def test_autoconnect_during_scan_is_not_interrupted(self):
-        for scan_fails in (False, True):
-            for state in (60, 100):
-                with self.subTest(scan_fails=scan_fails, state=state):
-                    self.setUp()
-                    self.backend.current = Status("--", 30)
-
-                    def scan(ssid):
-                        self.backend.current = Status("client", state)
-                        if scan_fails:
-                            raise NetworkError("Resource temporarily unavailable (-11)")
-                        return True
-
-                    with patch.object(self.backend, "scan", side_effect=scan):
-                        self.policy.tick()
-                    self.assertEqual(self.backend.current, Status("client", state))
-                    self.assertEqual(self.backend.calls, [])
-                    # The scan retry delay must not force AP mode on the next tick.
-                    self.clock.now = 5
-                    self.policy.tick()
-                    self.assertEqual(self.backend.calls, [])
-
-    def test_autoconnect_started_during_scan_remains_bounded(self):
-        self.backend.current = Status("--", 30)
-
-        def scan(ssid):
-            self.backend.current = Status("client", 60)
-            raise NetworkError("Resource temporarily unavailable (-11)")
-
-        with patch.object(self.backend, "scan", side_effect=scan):
-            self.policy.tick()
-        self.clock.now = 30
-        self.policy.tick()
-        self.assertEqual(self.backend.current.uuid, "ap")
-
-    def test_autoconnect_during_watchdog_arming_prevents_switch(self):
-        original = self.backend.arm_recovery
-
-        def arm_and_connect():
-            original()
-            self.backend.current = Status("client", 100)
-
-        with patch.object(self.backend, "arm_recovery", side_effect=arm_and_connect):
-            self.policy.tick()
-        self.assertEqual(self.backend.current.uuid, "client")
-        self.assertFalse(self.backend.armed)
-        self.assertFalse(any(c[0] == "activate" for c in self.backend.calls))
-
-    def test_autoconnect_during_watchdog_arming_prevents_fallback(self):
-        self.backend.current = Status("--", 30)
-        self.backend.visible.clear()
-        original = self.backend.arm_recovery
-
-        def arm_and_connect():
-            original()
-            self.backend.current = Status("client", 60)
-
-        with patch.object(self.backend, "arm_recovery", side_effect=arm_and_connect):
-            self.policy.tick()
-        self.assertEqual(self.backend.current, Status("client", 60))
-        self.assertFalse(self.backend.armed)
-        self.assertFalse(any(c[0] == "activate" for c in self.backend.calls))
-
-    def test_boot_connects_visible_saved_profile_with_watchdog(self):
-        self.backend.current = Status("--", 30)
-        self.policy.tick()
-        self.assertEqual(self.backend.calls, [
-            ("scan", CLIENT.ssid), ("arm",), ("activate", "client"), ("disarm",)])
-
-    def test_boot_without_visible_network_starts_hotspot(self):
-        self.backend.current = Status("--", 30)
-        self.backend.visible.clear()
-        self.policy.tick()
-        self.assertEqual(self.backend.current, Status("ap", 100))
-        self.assertFalse(self.backend.armed)
-
-    def test_connected_client_needs_no_internet_check_or_scan(self):
+    def test_first_start_uses_hotspot_even_if_networkmanager_already_joined(self):
         self.backend.current = Status("client", 100)
-        self.policy.tick()
+        self.tick_at(0)
+        self.assertEqual(self.backend.current.uuid, "ap")
+        self.assertNotIn(("scan", CLIENT.ssid), self.backend.calls)
+
+    def test_service_restart_preserves_maintenance_connection(self):
+        self.tick_at(0)
+        self.tick_at(30)
+        self.assertEqual(self.backend.current.uuid, "client")
+        self.backend.calls.clear()
+        restarted = NetworkPolicy(self.backend, self.runtime, self.clock)
+        restarted.tick()
         self.assertEqual(self.backend.calls, [])
 
-    def test_hotspot_clients_prevent_scan_and_switch(self):
+    def test_hotspot_scans_after_full_idle_interval(self):
         self.backend.clients = True
-        self.policy.tick()
-        self.assertEqual(self.backend.calls, [])
+        self.tick_at(0)
+        self.tick_at(60)
         self.backend.clients = False
-        self.clock.now = 29
-        self.policy.tick()
+        self.tick_at(65)
+        self.tick_at(94)
         self.assertEqual(self.backend.calls, [])
-        self.clock.now = 30
-        self.policy.tick()
+        self.tick_at(95)
         self.assertEqual(self.backend.current.uuid, "client")
 
     def test_client_arriving_during_scan_prevents_switch(self):
         self.backend.join_during_scan = True
-        self.policy.tick()
-        self.assertEqual(self.backend.calls, [("scan", CLIENT.ssid)])
+        self.tick_at(0)
+        self.tick_at(30)
+        self.assertNotIn(("activate", "client"), self.backend.calls)
+        self.assertFalse(self.backend.armed)
         self.assertEqual(self.backend.current.uuid, "ap")
 
     def test_station_inspection_failure_does_not_drop_hotspot(self):
         with patch.object(self.backend, "has_clients", side_effect=NetworkError("iw failed")):
             with self.assertRaises(NetworkError):
-                self.policy.tick()
+                self.tick_at(0)
         self.assertEqual(self.backend.calls, [])
 
     def test_client_arriving_while_watchdog_arms_prevents_switch(self):
@@ -216,76 +140,129 @@ class PolicyTests(unittest.TestCase):
             original()
             self.backend.clients = True
 
+        self.tick_at(0)
         with patch.object(self.backend, "arm_recovery", side_effect=arm_and_join):
-            self.policy.tick()
+            self.tick_at(30)
         self.assertEqual(self.backend.current.uuid, "ap")
         self.assertNotIn(("activate", "client"), self.backend.calls)
         self.assertFalse(self.backend.armed)
 
     def test_failed_watchdog_setup_prevents_activation(self):
+        self.tick_at(0)
         with patch.object(self.backend, "arm_recovery", side_effect=NetworkError("timer failed")):
             with self.assertRaises(NetworkError):
-                self.policy.tick()
+                self.tick_at(30)
         self.assertFalse(any(c[0] == "activate" for c in self.backend.calls))
 
     def test_inspection_failure_after_arming_does_not_leave_stray_watchdog(self):
+        self.tick_at(0)
         with patch.object(self.backend, "has_clients", side_effect=[
-                False, False, False, NetworkError("station inspection failed")]):
+                False, False, NetworkError("station inspection failed")]):
             with self.assertRaises(NetworkError):
-                self.policy.tick()
+                self.tick_at(30)
         self.assertFalse(self.backend.armed)
         self.assertFalse(any(c[0] == "activate" for c in self.backend.calls))
 
     def test_idle_hotspot_scans_every_30_seconds_without_dropping_ap(self):
         self.backend.visible.clear()
-        for second in (0, 5, 15, 29, 30):
-            self.clock.now = second
-            self.policy.tick()
+        for second in (0, 29, 30, 59, 60):
+            self.tick_at(second)
         self.assertEqual(self.backend.calls, [("scan", CLIENT.ssid)] * 2)
 
-    def test_failed_scan_retries_after_three_minutes_without_dropping_ap(self):
+    def test_failed_scan_keeps_three_minute_backoff_even_if_clients_visit(self):
         self.backend.scan_error = True
-        for second in (0, 30, 179, 180):
-            self.clock.now = second
-            self.policy.tick()
+        self.tick_at(0)
+        self.tick_at(30)
+        self.backend.clients = True
+        self.tick_at(40)
+        self.backend.clients = False
+        self.tick_at(45)
+        self.tick_at(209)
+        self.assertEqual(self.backend.calls, [("scan", CLIENT.ssid)])
+        self.tick_at(210)
         self.assertEqual(self.backend.calls, [("scan", CLIENT.ssid)] * 2)
+
+    def test_failed_scan_does_not_switch_to_an_earlier_scan_result(self):
+        self.backend.saved.append(OTHER)
+        self.tick_at(0)
+        with patch.object(self.backend, "scan", side_effect=[True, NetworkError("busy")]):
+            self.tick_at(30)
+        self.assertEqual(self.backend.calls, [])
+        self.assertEqual(self.backend.current.uuid, "ap")
 
     def test_failed_client_activation_restores_hotspot(self):
         self.backend.successful = {"ap"}
-        self.policy.tick()
+        self.tick_at(0)
+        self.tick_at(30)
         self.assertEqual(self.backend.current.uuid, "ap")
         self.assertFalse(self.backend.armed)
-        self.assertEqual(self.backend.calls[-3:], [
-            ("activate", "client"), ("activate", "ap"), ("disarm",)])
+        self.assertIn(("activate", "ap"), self.backend.calls)
+        self.backend.calls.clear()
+        self.tick_at(75)
+        self.assertEqual(self.backend.calls, [])
+
+    def test_failed_activation_with_hotspot_still_up_does_not_restart_it(self):
+        self.tick_at(0)
+        with patch.object(self.backend, "activate", return_value=False) as activate:
+            self.tick_at(30)
+        activate.assert_called_once_with("client", timeout=20)
+        self.assertFalse(self.backend.armed)
 
     def test_failed_hotspot_recovery_leaves_watchdog_armed(self):
         self.backend.successful.clear()
+        self.tick_at(0)
         with self.assertRaises(NetworkError):
-            self.policy.tick()
+            self.tick_at(30)
         self.assertTrue(self.backend.armed)
         self.assertNotIn(("disarm",), self.backend.calls)
 
     def test_connection_attempts_are_bounded(self):
         self.backend.saved = [Profile(str(n), CLIENT.ssid, 0, 0) for n in range(8)]
         self.backend.successful = {"ap"}
-        self.policy.tick()
+        self.tick_at(0)
+        self.tick_at(30)
         self.assertEqual([c for c in self.backend.calls if c[0] == "activate"], [
             ("activate", "0"), ("activate", "1"), ("activate", "2"), ("activate", "ap")])
 
-    def test_stalled_networkmanager_activation_falls_back(self):
+    def test_stalled_networkmanager_reconnect_falls_back(self):
+        self.tick_at(0)
         self.backend.current = Status("client", 60)
-        self.policy.tick()
-        self.clock.now = 30
-        self.policy.tick()
+        self.tick_at(5)
+        self.tick_at(34)
+        self.assertEqual(self.backend.calls, [])
+        self.tick_at(35)
         self.assertEqual(self.backend.current.uuid, "ap")
 
+    def test_reconnect_finishing_while_watchdog_arms_keeps_client_link(self):
+        self.tick_at(0)
+        self.backend.current = Status("--", 30)
+        original = self.backend.arm_recovery
+
+        def arm_and_connect():
+            original()
+            self.backend.current = Status("client", 100)
+
+        with patch.object(self.backend, "arm_recovery", side_effect=arm_and_connect):
+            self.tick_at(5)
+        self.assertEqual(self.backend.current.uuid, "client")
+        self.assertFalse(self.backend.armed)
+        self.assertNotIn(("activate", "ap"), self.backend.calls)
+
     def test_override_keeps_hotspot_without_scanning(self):
-        self.override.exists.return_value = True
-        self.policy.tick()
-        self.assertEqual(self.backend.calls, [])
+        self.tick_at(0)
         self.backend.current = Status("client", 100)
-        self.policy.tick()
+        override = self.runtime / "force-hotspot"
+        override.touch()
+        self.tick_at(5)
         self.assertEqual(self.backend.current.uuid, "ap")
+        self.backend.calls.clear()
+        self.tick_at(60)
+        override.unlink()
+        self.tick_at(65)
+        self.tick_at(94)
+        self.assertEqual(self.backend.calls, [])
+        self.tick_at(95)
+        self.assertEqual(self.backend.current.uuid, "client")
 
 
 class AdapterTests(unittest.TestCase):

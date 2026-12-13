@@ -5,20 +5,27 @@ NetworkManager and `iw`. It is installed independently of the application venv.
 
 ## Policy
 
-- Prefer a working saved client network at startup; otherwise start `Hotspot`.
-  Allow 30 seconds for NetworkManager's initial autoconnect. Recheck link state
-  after scanning and before switching so a scan error cannot interrupt a join.
-- Only saved client profiles with autoconnect enabled are candidates. Higher
-  priorities win; ties prefer more recently used profiles. Internet is not required.
-- Preserve an AP with associated or authenticating clients. When idle, scan saved
-  SSIDs every 30 seconds using directed scans without stopping the AP.
-- A failed/timed-out scan leaves the AP up and delays retries by three minutes.
-  An empty scan is not proof of absence; discovery is repeated.
-- Bound each connection attempt to 20 seconds and a selection round to 60 seconds.
-  Allow NetworkManager 30 seconds for an in-progress reconnect before fallback.
-- Arm an independent 90-second watchdog before switching. On expiry, stop the
-  policy service and restore the hotspot; activation can take another 30 seconds.
-  Inspect logs before restarting the policy after watchdog recovery.
+The hotspot is the default way to use the kiln. Joining a saved Wi-Fi network
+is useful for maintenance and development.
+
+- On the first service start of each boot, make the hotspot available even if
+  NetworkManager has already joined a saved network. Give users at least 30
+  seconds to connect after the hotspot is ready. Restarting the service later
+  keeps a working client connection.
+- Keep the hotspot up while any device is connecting or connected. After 30
+  seconds with no clients, scan for known networks with the hotspot still up.
+  Repeat every 30 seconds while idle, or after three minutes if a scan fails
+  or times out. Check for hotspot clients again before switching.
+- Try visible saved client profiles with autoconnect enabled. Higher priority
+  wins, with most recently used first on ties. Keep a working connection even
+  without Internet. Allow 30 seconds for an in-progress NetworkManager
+  reconnect after a link loss, then fall back to the hotspot if needed.
+- Allow 20 seconds per activation attempt and stop starting new attempts when
+  the 60-second selection window runs out. Restore the hotspot if the switch
+  fails. An independent 90-second watchdog stops the policy and restores the
+  hotspot if switching stalls. Inspect logs before restarting the policy after
+  watchdog recovery.
+- The force-hotspot override keeps the hotspot active until cleared or rebooted.
 
 ## Setup
 
@@ -37,6 +44,10 @@ Repeat the client command for each network. Interface/profile overrides live in
 `/etc/default/budenkiln-network` (defaults: `wlan0`, `Hotspot`). No credentials are
 created or logged by the daemon. It uses the system Python, not an application
 release. The installed path remains `/usr/local/lib/budenkiln/network_manager.py`.
+
+When upgrading an existing installation, run the installer and restart
+`budenkiln-network.service`. The first run of this policy opens the hotspot,
+so reconnect there if you were using SSH over client Wi-Fi.
 
 ## Override and recovery
 
