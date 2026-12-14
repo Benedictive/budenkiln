@@ -5,8 +5,10 @@ kiln. Lets you configure arbitrary temperature curves which the kiln will follow
 
 ## Using the kiln
 
-Open [budenkiln](http://budenkiln) on the local network, or
-[10.42.0.1](http://10.42.0.1) when connected to its hotspot. Port 8000 also works.
+Join the `budenkiln` hotspot and open [http://budenkiln](http://budenkiln).
+If the name does not resolve, open [10.42.0.1](http://10.42.0.1). On a shared
+LAN, use [budenkiln.local](http://budenkiln.local) or the name provided by the LAN.
+Port 8000 also works.
 Nginx/Gunicorn serve the UI and API independently of the hardware controller.
 
 The kiln starts its hotspot on boot. After 30 seconds without a hotspot client,

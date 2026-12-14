@@ -20,5 +20,10 @@ done
 if [[ ! -e /etc/default/budenkiln-network ]]; then
     install -m 644 "$source_dir/deploy/config/network.env.example" /etc/default/budenkiln-network
 fi
+shared_dns=/etc/NetworkManager/dnsmasq-shared.d
+install -d -m 755 "$shared_dns"
+if [[ ! -e $shared_dns/budenkiln.conf ]]; then
+    install -m 644 "$source_dir/deploy/config/hotspot-dns.conf" "$shared_dns/budenkiln.conf"
+fi
 systemctl daemon-reload
 echo "Installed. Configure saved profiles, then enable budenkiln-network.service; see docs/networking.md."

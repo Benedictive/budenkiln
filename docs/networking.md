@@ -50,6 +50,14 @@ When upgrading an existing installation, run the installer and restart
 `budenkiln-network.service`. The first run of this policy opens the hotspot,
 so reconnect there if you were using SSH over client Wi-Fi.
 
+## Hotspot address
+
+Open `http://budenkiln` after joining the hotspot. The installer adds a DNS entry
+for `budenkiln` in `/etc/NetworkManager/dnsmasq-shared.d/budenkiln.conf`. It is
+loaded when NetworkManager starts shared IPv4 networking for the hotspot. On an
+ordinary LAN connection, name resolution uses the LAN's settings. If you change
+the hotspot gateway from `10.42.0.1`, update the DNS entry to match.
+
 ## Override and recovery
 
 Force hotspot mode until the flag is removed or the Pi reboots:
